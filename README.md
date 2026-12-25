@@ -47,14 +47,15 @@ from pixels follows Nayuki's
 Time and file size as a multiple of what the [png](https://docs.rs/png) crate
 takes, so below 1 is better. `Fastest` and `Default` are beside its `Fast` and
 `Balanced`. The [benchmarks](https://github.com/faun-lang/benchmarks)
-repository has the programs, in `libraries/png`.
+repository has the programs, in `libraries/png`. Rust is built with link-time
+optimization.
 
 | Work              | Photo | Screenshot | Chart with a palette |
 | ----------------- | ----: | ---------: | -------------------: |
-| Decode            |  2.1x |       3.0x |                 3.4x |
-| Encode, `Default` |  2.8x |       1.6x |                      |
+| Decode            |  2.0x |       2.7x |                 2.5x |
+| Encode, `Default` |  2.5x |       1.4x |                      |
 | Its size          |  0.9x |       0.9x |                 0.5x |
-| Encode, `Fastest` |   14x |       8.9x |                      |
+| Encode, `Fastest` |   13x |       8.5x |                      |
 | Its size          |  0.9x |       0.3x |                      |
 
 Rust is furthest ahead at `Fastest`, where its crate uses vector instructions
