@@ -3,7 +3,12 @@
 # Import `png.chunk` to read or write what a file holds beside its pixels, such
 # as text, a color profile or the size to print at.
 
-package {uses: {flate: "../../flate/src/flate", hashes: "../../hashes/src/hashes"}}
+package {
+  uses: {
+    flate: "https://github.com/faun-lang/flate/releases/download/v0.1.0/8fVtrjsPvNB35xBnXmAr6idCUSpfaZkJrbMFevwUqAJk.tar.zst",
+    hashes: "https://github.com/faun-lang/hashes/releases/download/v0.1.0/G4vkKFJyiupnPkzn7DtqCGqRYoa2wavdbcReVWbMCvmv.tar.zst",
+  },
+}
 
 import chunk
 import decode {decode, decode_16_bit, DecodeError}
