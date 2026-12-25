@@ -7,7 +7,7 @@
 
 export {filter_rows, unfilter_rows, Choice}
 
-# How to choose each row's filter.
+# The rule for choosing each row's filter.
 Choice = [Unfiltered, Adaptive]
 
 # Returns the bytes of the rows, without the byte before each that names its
@@ -35,7 +35,7 @@ add_row(out, 2, row, _) -> (
 )
 add_row(start, filter, row, pixel_size) -> (
   (first, rest) = row.split_at(pixel_size)
-  # How far back from the next byte the one above it is.
+  # The distance from the next byte back to the one above it.
   up = row.size()
   filter is (
     1 then
@@ -118,7 +118,7 @@ filter_row(row, above, pixel_size) -> (
     .ok_or([])
 )
 
-# How far a byte is from zero, going either way round.
+# The distance of a byte from zero, going either way round.
 from_zero : U8 -> Nat
 from_zero(difference) -> difference.min(0 - difference).to_nat()
 expect from_zero(3) == 3 & from_zero(255) == 1 & from_zero(128) == 128

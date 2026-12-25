@@ -4,7 +4,7 @@ import hashes {crc32, Crc32}
 
 export {decode_chunks, encode_chunks, Chunk.*, ChunkError, first_chunk}
 
-# Why a file is not a list of chunks.
+# The reasons that a list of chunks can be rejected.
 ChunkError = [
   # The file does not start as a PNG file does.
   NotPng,
@@ -58,7 +58,8 @@ longest = 0x7fffffff
 # Returns the chunks of a file in order, from `IHDR` to `IEND`. Bytes after
 # `IEND` are ignored.
 #
-# Checks each chunk's checksum, but not that the chunks make an image.
+# Checks each chunk's checksum. Use `decode` to check that the chunks make an
+# image.
 decode_chunks : List(U8) -> Result(List(Chunk), ChunkError)
 decode_chunks(file) -> read_until_end(after_signature(file)?, [])
 expect Chunk.new("IEND", []).try_map(|end| decode_chunks(encode_chunks([end])))

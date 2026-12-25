@@ -14,15 +14,15 @@ export {
   filter_distance,
 }
 
-# How a file stores its pixels. An `Indexed` pixel is a position in a list of at
-# most 256 colors.
+# The color format of the pixels in a file. An `Indexed` pixel is a position in a
+# list of at most 256 colors.
 ColorType = [Gray, GrayAlpha, Rgb, Rgba, Indexed]
 
-# What the start of a file says about its image. The depth is the number of bits
+# The size and format of the image in a file. The depth is the number of bits
 # in a sample: 1, 2, 4, 8 or 16.
 Info = {width: Nat, height: Nat, color_type: ColorType, depth: Nat, is_interlaced: Bool}
 
-# Why the start of a file was rejected.
+# The reasons that the start of a file can be rejected.
 InfoError = [
   # The file does not start as a PNG file does.
   NotPng,

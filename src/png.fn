@@ -1,7 +1,7 @@
 # Reads and writes PNG images.
 #
-# Import `png.chunk` to read or write what a file holds beside its pixels, such
-# as text, a color profile or the size to print at.
+# Import `png.chunk` to read or write the metadata in a file, such as text, a
+# color profile or the size to print at.
 
 package {
   uses: {

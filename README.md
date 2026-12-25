@@ -11,30 +11,32 @@ a title.
 
 ## Decisions
 
-- **An image is always valid.** Its size, color and number of samples are
-  checked when it is built, so writing it cannot fail.
-- **What you write is what you read.** `decode(encode(image, level))` is the
-  same image, with the same color.
-- **The file is made small for you.** An image of at most 256 colors gets a
-  palette, and a gray one of few shades gets fewer bits for each sample.
-  Filters are chosen for each row. None of these is an option, since none
-  changes the image.
-- **Dropping channels is a separate step,** because it does change the image's
-  color. Call `drop_unused_channels` first if an image may be opaque or gray
-  without saying so.
-- **There are two sizes of sample, each a type.** `decode` returns 8 bits, for
-  a screen. `decode_16_bit` returns 16, for heights, measurements and further
-  editing. An `Image(U8)` cannot be mixed up with an `Image(U16)`.
-- **Everything is checked.** A wrong checksum, too much or too little data and
-  a file cut short are errors that name the cause.
-- **Untrusted input needs a look first.** A small file can hold an image a
-  thousand times its size, so check the size with `decode_info` before decoding.
-- **Metadata is a list of chunks.** `png.chunk` reads and writes any kind, so
-  color profiles, text and print sizes can be kept or added. The library does
-  not interpret them, and does not correct colors.
+`Image.from_pixels` checks that the number of samples fits the size and color.
+Every `Image` can therefore be encoded, and `encode` returns the file directly.
+Decoding that file gives back the same image, with the same color.
 
-The library reads and writes whole files. It leaves out animation, of which it
-reads the default image, and does not write interlaced files, which are larger.
+`encode` chooses how to store the pixels. It uses a palette for an image of at
+most 256 colors, fewer bits for a gray image of few shades, and a filter for
+each row. There are no options for these, because the decoded image is the same
+either way. An opaque image with an alpha channel keeps it. To drop alpha or
+color that an image doesn't use, call `drop_unused_channels` first.
+
+`decode` returns 8-bit samples, which suit a screen. `decode_16_bit` returns
+16-bit ones, for height maps, measurements and further editing. The sample type
+is part of the image's type, so an `Image(U8)` can't be used as an `Image(U16)`.
+
+A file is rejected if a checksum is wrong, if it is cut short, or if it has too
+many or too few pixels for its size. The error gives the cause.
+
+A small file can hold an image a thousand times its size. For a file that you
+don't trust, check the size with `decode_info` before you decode it.
+
+`png.chunk` reads and writes the parts of a file as a list, so a program can
+keep or add text, a color profile or a print size. The library doesn't interpret
+them, and returns colors as they are stored.
+
+Files are read and written whole. An animated PNG decodes to its default image,
+and interlaced files can be read but not written.
 
 A type for each size of sample follows Haskell's
 [JuicyPixels](https://hackage.haskell.org/package/JuicyPixels) and

@@ -2,8 +2,8 @@
 
 export {Image.*, Color, ImageError, Opaque, channels, widest}
 
-# What each pixel holds, in this order. Alpha is opacity: 0 is transparent and
-# the largest sample is opaque.
+# The channels of each pixel, in order. An alpha of 0 is transparent, and the
+# largest sample is opaque.
 Color = [Gray, GrayAlpha, Rgb, Rgba]
 
 channels : Color -> Nat
@@ -16,7 +16,7 @@ channels(Rgba) -> 4
 widest : Nat
 widest = 0x7fffffff
 
-# Why pixels are not an image.
+# The reasons that pixels can be rejected.
 ImageError = [
   # A side is zero.
   Empty,
@@ -26,7 +26,7 @@ ImageError = [
   WrongSize({expected: Nat, found: Nat}),
 ]
 
-# A sample whose bits can all be set, which is opaque.
+# A type of sample. All bits set is its largest value, which is opaque.
 Opaque(a) = where a.zero : a & a.not : a -> a
 
 # An image whose samples are `U8` or `U16`.
@@ -58,7 +58,7 @@ Image(a) : {width: Nat, height: Nat, color: Color, pixels: List(a)}.(
   height : Image(a) -> Nat
   height(Image({height, *})) -> height
 
-  # Returns what each pixel holds.
+  # Returns the channels of each pixel.
   color : Image(a) -> Color
   color(Image({color, *})) -> color
 
@@ -94,10 +94,10 @@ Image(a) : {width: Nat, height: Nat, color: Color, pixels: List(a)}.(
     .map(.to_rgba().pixels())
     == Ok([9, 9, 9, 128])
 
-  # Returns the same image without the channels that say nothing: alpha if every
-  # pixel is opaque, and color if every pixel is gray.
+  # Returns the same image without its unused channels: alpha is dropped if
+  # every pixel is opaque, and color if every pixel is gray.
   #
-  # Its file is often smaller, and it looks the same.
+  # The image looks the same, and its file is often smaller.
   drop_unused_channels : Image(a) -> Image(a) where Opaque(a) & Equatable(a)
   drop_unused_channels(image) -> (
     Image(rgba) = image.to_rgba()
@@ -135,7 +135,7 @@ rgba_to_samples([gray, _, _, _, *rest], Gray, out) ->
   rgba_to_samples(rest, Gray, out.append(gray))
 rgba_to_samples(_, _, out) -> out
 
-# What every pixel seen so far allows.
+# The properties shared by every pixel so far.
 Seen = {is_gray: Bool, is_opaque: Bool}
 
 fewest_channels : (List(a), a, Seen) -> Color where Equatable(a)

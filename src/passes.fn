@@ -31,7 +31,7 @@ passes_of({width, height, is_interlaced, *}) -> (
     .keep_if(|{columns, rows, *}| columns > 0 & rows > 0)
 )
 
-# How many positions below `size` there are from `start` in steps.
+# The number of positions below `size`, counting in steps from `start`.
 count_steps : (Nat, Nat, Nat) -> Nat
 count_steps(size, start, step) -> (size + step - 1 - start) / step
 expect count_steps(1, 4, 8) == 0

@@ -10,7 +10,7 @@ import passes {passes_of, data_size, row_size, place, Pass}
 
 export {decode, decode_16_bit, DecodeError}
 
-# Why a file was rejected.
+# The reasons that a file can be rejected.
 DecodeError = [
   # The file does not start as a PNG file does.
   NotPng,
@@ -61,7 +61,7 @@ expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255])
   == Ok(True)
 expect decode("plain text".to_utf8()) == Error(NotPng)
 
-# Returns the image in a file with samples of 16 bits, which loses nothing.
+# Returns the image in a file with samples of 16 bits, enough for every PNG file.
 # Smaller samples are scaled up, so white is 65535.
 decode_16_bit : List(U8) -> Result(Image(U16), DecodeError)
 decode_16_bit(file) -> (
@@ -99,7 +99,7 @@ read_samples(file) -> (
   pixels.map(|found| (info, found))
 )
 
-# Whether the image cannot be shown without knowing the chunk.
+# True if the image cannot be shown without knowing the chunk.
 is_unknown : Chunk -> Bool
 is_unknown(chunk) -> (
   kind = chunk.kind()
