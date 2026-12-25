@@ -10,7 +10,7 @@ import passes {passes_of, data_size, row_size, place, Pass}
 
 export {decode, decode_16_bit, DecodeError}
 
-# The reasons that a file can be rejected.
+# The reason a file was rejected.
 DecodeError = [
   # The file does not start as a PNG file does.
   NotPng,

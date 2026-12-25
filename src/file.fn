@@ -4,7 +4,7 @@ import hashes {crc32, Crc32}
 
 export {decode_chunks, encode_chunks, Chunk.*, ChunkError, first_chunk}
 
-# The reasons that a list of chunks can be rejected.
+# The reason a list of chunks was rejected.
 ChunkError = [
   # The file does not start as a PNG file does.
   NotPng,

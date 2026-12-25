@@ -22,7 +22,7 @@ ColorType = [Gray, GrayAlpha, Rgb, Rgba, Indexed]
 # in a sample: 1, 2, 4, 8 or 16.
 Info = {width: Nat, height: Nat, color_type: ColorType, depth: Nat, is_interlaced: Bool}
 
-# The reasons that the start of a file can be rejected.
+# The reason the start of a file was rejected.
 InfoError = [
   # The file does not start as a PNG file does.
   NotPng,
