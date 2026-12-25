@@ -16,7 +16,7 @@ channels(Rgba) -> 4
 widest : Nat
 widest = 0x7fffffff
 
-# The reason pixels were rejected.
+# The reason that pixels were rejected.
 ImageError = [
   # A side is zero.
   Empty,
