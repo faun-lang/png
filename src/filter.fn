@@ -1,0 +1,138 @@
+# Filters turn the bytes of a row into differences from the bytes near them,
+# which compress better: https://www.w3.org/TR/png-3/#9Filters
+#
+# For each byte `x`, `left` is the byte one pixel before it, `above` the byte in
+# the row above, and `corner` the byte above `left`. Outside the image all are
+# zero.
+
+export {filter_rows, unfilter_rows, Choice}
+
+# How to choose each row's filter.
+Choice = [Unfiltered, Adaptive]
+
+# Returns the bytes of the rows, without the byte before each that names its
+# filter. There must be a whole number of rows.
+unfilter_rows : (List(U8), Nat, Nat) -> Result(List(U8), [InvalidFilter])
+unfilter_rows(rows, row_size, pixel_size) -> (
+  no_row = List.repeat(0, row_size)
+  add_rows(rows, row_size, pixel_size, no_row).map(.drop(row_size))
+)
+
+# The last row of `out` is the row above.
+add_rows : (List(U8), Nat, Nat, List(U8)) -> Result(List(U8), [InvalidFilter])
+add_rows([], _, _, out) -> Ok(out)
+add_rows([filter, *input], row_size, pixel_size, out) -> (
+  if filter > 4 return Error(InvalidFilter)
+  (row, rest) = input.split_at(row_size)
+  add_rows(rest, row_size, pixel_size, add_row(out, filter, row, pixel_size))
+)
+
+add_row : (List(U8), U8, List(U8), Nat) -> List(U8)
+add_row(out, 0, row, _) -> out.concat(row)
+add_row(out, 2, row, _) -> (
+  above = out.drop(out.size() - row.size())
+  out.concat(List.map2(row, above, U8.add))
+)
+add_row(start, filter, row, pixel_size) -> (
+  (first, rest) = row.split_at(pixel_size)
+  # How far back from the next byte the one above it is.
+  up = row.size()
+  filter is (
+    1 then
+      rest.fold(start.concat(first), |out, x| out.append(x + back(out, pixel_size)))
+    3 then (
+      begun = first.fold(start, |out, x| out.append(x + mean(0, back(out, up))))
+      rest.fold(begun, |out, x|
+        out.append(x + mean(back(out, pixel_size), back(out, up)))
+      )
+    )
+    _ then (
+      begun = first.fold(start, |out, x| out.append(x + back(out, up)))
+      rest.fold(begun, |out, x| out.append(
+        x + paeth(back(out, pixel_size), back(out, up), back(out, up + pixel_size))
+      ))
+    )
+  )
+)
+
+# The byte this many before the end.
+back : (List(U8), Nat) -> U8
+back(bytes, distance) -> bytes.get(bytes.size() - distance).ok_or(0)
+
+# Rounded down.
+mean : (U8, U8) -> U8
+mean(left, above) -> (left & above) + ((left ^ above) >> 1)
+expect mean(255, 254) == 254 & mean(3, 4) == 3 & mean(0, 9) == 4
+
+# Whichever is nearest `left + above - corner`, the first of those as near.
+#
+# The rule is linear in `corner`: far above both of the others it leaves the
+# smaller, far below both the larger, and between them itself.
+paeth : (U8, U8, U8) -> U8
+paeth(left, above, corner) -> (
+  sum = left.to_nat() + above.to_nat()
+  (low, high) = (left.min(above), left.max(above))
+  middle = corner.to_nat() * 3
+  if middle >= sum + high.to_nat() then low
+  if middle <= sum + low.to_nat() then high
+  else corner
+)
+expect paeth(10, 20, 15) == 15
+expect paeth(10, 20, 5) == 20
+expect paeth(10, 20, 30) == 10
+
+# Returns the rows, each after a byte that names its filter.
+filter_rows : (List(U8), Nat, Nat, Choice) -> List(U8)
+filter_rows(pixels, row_size, pixel_size, choice) ->
+  subtract_rows(pixels, List.repeat(0, row_size), pixel_size, choice, [])
+
+subtract_rows : (List(U8), List(U8), Nat, Choice, List(U8)) -> List(U8)
+subtract_rows([], _, _, _, out) -> out
+subtract_rows(pixels, above, pixel_size, choice, out) -> (
+  (row, rest) = pixels.split_at(above.size())
+  filtered = choice is (
+    Unfiltered then row.prepend(0)
+    Adaptive then filter_row(row, above, pixel_size)
+  )
+  subtract_rows(rest, row, pixel_size, choice, out.concat(filtered))
+)
+
+# Filters the row in the way that leaves the bytes nearest zero in total. The
+# specification suggests this, and libpng does it.
+filter_row : (List(U8), List(U8), Nat) -> List(U8)
+filter_row(row, above, pixel_size) -> (
+  no_pixel = List.repeat(0, pixel_size)
+  left = no_pixel.concat(row)
+  corner = no_pixel.concat(above)
+  paeths = List.map2(left.zip(above), corner, |(a, b), c| paeth(a, b, c))
+  [
+    row,
+    List.map2(row, left, U8.sub),
+    List.map2(row, above, U8.sub),
+    List.map2(row, List.map2(left, above, mean), U8.sub),
+    List.map2(row, paeths, U8.sub),
+  ]
+    .with_index()
+    .min_on(|(_, bytes)| bytes.fold(0, |sum, byte| sum + from_zero(byte)))
+    .map(|(filter, bytes)| bytes.prepend(U8.wrap(filter)))
+    .ok_or([])
+)
+
+# How far a byte is from zero, going either way round.
+from_zero : U8 -> Nat
+from_zero(difference) -> difference.min(0 - difference).to_nat()
+expect from_zero(3) == 3 & from_zero(255) == 1 & from_zero(128) == 128
+
+# Each filter on two rows of two pixels.
+expect unfilter_rows([0, 10, 20, 1, 5, 6], 2, 1) == Ok([10, 20, 5, 11])
+expect unfilter_rows([0, 10, 20, 2, 5, 6], 2, 1) == Ok([10, 20, 15, 26])
+expect unfilter_rows([0, 10, 20, 3, 1, 1], 2, 1) == Ok([10, 20, 6, 14])
+expect unfilter_rows([0, 10, 20, 4, 1, 1], 2, 1) == Ok([10, 20, 11, 21])
+expect unfilter_rows([5, 1], 1, 1) == Error(InvalidFilter)
+expect [Unfiltered, Adaptive].all(|choice| (
+  pixels = List.range(600).map(|n| U8.wrap(n * n / 5 + n / 30 * 7))
+  [1, 2, 3, 4, 6].all(|pixel_size|
+    unfilter_rows(filter_rows(pixels, 30, pixel_size, choice), 30, pixel_size)
+      == Ok(pixels)
+  )
+))

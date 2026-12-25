@@ -1,0 +1,150 @@
+# Images in memory.
+
+export {Image.*, Color, ImageError, Opaque, channels, widest}
+
+# What each pixel holds, in this order. Alpha is opacity: 0 is transparent and
+# the largest sample is opaque.
+Color = [Gray, GrayAlpha, Rgb, Rgba]
+
+channels : Color -> Nat
+channels(Gray) -> 1
+channels(GrayAlpha) -> 2
+channels(Rgb) -> 3
+channels(Rgba) -> 4
+
+# The longest side that PNG allows.
+widest : Nat
+widest = 0x7fffffff
+
+# Why pixels are not an image.
+ImageError = [
+  # A side is zero.
+  Empty,
+  # A side is more than 2147483647 pixels, the most that PNG allows.
+  TooBig,
+  # The size and color need another number of samples.
+  WrongSize({expected: Nat, found: Nat}),
+]
+
+# A sample whose bits can all be set, which is opaque.
+Opaque(a) = where a.zero : a & a.not : a -> a
+
+# An image whose samples are `U8` or `U16`.
+#
+# It always has as many samples as its size and color need, so every image can
+# be encoded.
+Image(a) : {width: Nat, height: Nat, color: Color, pixels: List(a)}.(
+  # Returns the image with these pixels: rows from top to bottom, each from left
+  # to right, and the samples of a pixel side by side.
+  from_pixels : (Nat, Nat, Color, List(a)) -> Result(Image(a), ImageError)
+  from_pixels(width, height, color, pixels) -> (
+    if width == 0 | height == 0 return Error(Empty)
+    if width > widest | height > widest return Error(TooBig)
+    expected = width * height * channels(color)
+    if pixels.size() != expected return
+      Error(WrongSize({expected, found: pixels.size()}))
+    Ok(Image({width, height, color, pixels}))
+  )
+  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(.width()) == Ok(2)
+  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0])
+    == Error(WrongSize({expected: 6, found: 3}))
+  expect Image.from_pixels(0, 1, Rgb, [255, 0, 0]) == Error(Empty)
+
+  # Returns the number of pixels in a row.
+  width : Image(a) -> Nat
+  width(Image({width, *})) -> width
+
+  # Returns the number of rows.
+  height : Image(a) -> Nat
+  height(Image({height, *})) -> height
+
+  # Returns what each pixel holds.
+  color : Image(a) -> Color
+  color(Image({color, *})) -> color
+
+  # Returns every sample, in the order that `from_pixels` takes them.
+  pixels : Image(a) -> List(a)
+  pixels(Image({pixels, *})) -> pixels
+  expect Image.from_pixels(2, 1, Gray, [7, 8]).map(.pixels()) == Ok([7, 8])
+
+  # Returns the samples of the pixel in column `x` of row `y`, counted from zero
+  # at the top left.
+  pixel : (Image(a), Nat, Nat) -> Result(List(a), [OutOfBounds])
+  pixel(Image({width, height, color, pixels}), x, y) -> (
+    if x >= width | y >= height return Error(OutOfBounds)
+    count = channels(color)
+    Ok(pixels.slice((y * width + x) * count, count))
+  )
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).try_map(.pixel(1, 0))
+    == Ok([4, 5, 6])
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).try_map(.pixel(2, 0))
+    == Error(OutOfBounds)
+
+  # Returns the same image in red, green, blue and alpha. Gray becomes equal red,
+  # green and blue, and an image without alpha becomes opaque.
+  to_rgba : Image(a) -> Image(a) where Opaque(a)
+  to_rgba(Image(image)) -> Image({
+    color: Rgba,
+    pixels: samples_to_rgba(image.pixels, image.color, a.zero.not(), []),
+    *image
+  })
+  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3].map(U8.wrap)).map(.to_rgba().pixels())
+    == Ok([1, 2, 3, 255])
+  expect Image.from_pixels(1, 1, GrayAlpha, [9, 128].map(U8.wrap))
+    .map(.to_rgba().pixels())
+    == Ok([9, 9, 9, 128])
+
+  # Returns the same image without the channels that say nothing: alpha if every
+  # pixel is opaque, and color if every pixel is gray.
+  #
+  # Its file is often smaller, and it looks the same.
+  drop_unused_channels : Image(a) -> Image(a) where Opaque(a) & Equatable(a)
+  drop_unused_channels(image) -> (
+    Image(rgba) = image.to_rgba()
+    color = fewest_channels(rgba.pixels, a.zero.not(), {is_gray: True, is_opaque: True})
+    Image({color, pixels: rgba_to_samples(rgba.pixels, color, []), *rgba})
+  )
+  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255].map(U8.wrap))
+    .map(.drop_unused_channels().pixels())
+    == Ok([5, 6])
+  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255].map(U8.wrap))
+    .map(.drop_unused_channels().color())
+    == Ok(Rgb)
+
+  # Returns whether the images have the same size, color and pixels.
+  equals : (Image(a), Image(a)) -> Bool where Equatable(a)
+)
+
+samples_to_rgba : (List(a), Color, a, List(a)) -> List(a)
+samples_to_rgba(samples, Rgba, _, _) -> samples
+samples_to_rgba([red, green, blue, *rest], Rgb, opaque, out) ->
+  samples_to_rgba(rest, Rgb, opaque, out.concat([red, green, blue, opaque]))
+samples_to_rgba([gray, alpha, *rest], GrayAlpha, opaque, out) ->
+  samples_to_rgba(rest, GrayAlpha, opaque, out.concat([gray, gray, gray, alpha]))
+samples_to_rgba([gray, *rest], Gray, opaque, out) ->
+  samples_to_rgba(rest, Gray, opaque, out.concat([gray, gray, gray, opaque]))
+samples_to_rgba(_, _, _, out) -> out
+
+rgba_to_samples : (List(a), Color, List(a)) -> List(a)
+rgba_to_samples(rgba, Rgba, _) -> rgba
+rgba_to_samples([red, green, blue, _, *rest], Rgb, out) ->
+  rgba_to_samples(rest, Rgb, out.concat([red, green, blue]))
+rgba_to_samples([gray, _, _, alpha, *rest], GrayAlpha, out) ->
+  rgba_to_samples(rest, GrayAlpha, out.concat([gray, alpha]))
+rgba_to_samples([gray, _, _, _, *rest], Gray, out) ->
+  rgba_to_samples(rest, Gray, out.append(gray))
+rgba_to_samples(_, _, out) -> out
+
+# What every pixel seen so far allows.
+Seen = {is_gray: Bool, is_opaque: Bool}
+
+fewest_channels : (List(a), a, Seen) -> Color where Equatable(a)
+fewest_channels(_, _, {is_gray: False, is_opaque: False}) -> Rgba
+fewest_channels([red, green, blue, alpha, *rest], opaque, seen) ->
+  fewest_channels(rest, opaque, {
+    is_gray: seen.is_gray & red == green & green == blue,
+    is_opaque: seen.is_opaque & alpha == opaque,
+  })
+fewest_channels(_, _, {is_gray: True, is_opaque: True}) -> Gray
+fewest_channels(_, _, {is_gray: True, is_opaque: False}) -> GrayAlpha
+fewest_channels(_, _, {is_gray: False, is_opaque: True}) -> Rgb

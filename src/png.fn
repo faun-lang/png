@@ -1,0 +1,34 @@
+# Reads and writes PNG images.
+#
+# Import `png.chunk` to read or write what a file holds beside its pixels, such
+# as text, a color profile or the size to print at.
+
+package {uses: {flate: "../../flate/src/flate", hashes: "../../hashes/src/hashes"}}
+
+import chunk
+import decode {decode, decode_16_bit, DecodeError}
+import encode {encode, encode_16_bit, Level}
+import flate {DecompressError}
+import header {decode_info, Info, ColorType, InfoError}
+import image {Image, Color, ImageError}
+
+export {
+  Image,
+  Color,
+  ImageError,
+  # Reading
+  decode,
+  decode_16_bit,
+  decode_info,
+  Info,
+  InfoError,
+  ColorType,
+  DecodeError,
+  DecompressError,
+  # Writing
+  encode,
+  encode_16_bit,
+  Level,
+  # Metadata
+  chunk,
+}

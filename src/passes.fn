@@ -1,0 +1,64 @@
+# The order that a file stores its pixels in: rows from top to bottom or, if it
+# is interlaced, seven smaller images: https://www.w3.org/TR/png-3/#8Interlace
+
+import header {Info, samples_per_pixel}
+
+export {passes_of, data_size, row_size, place, Pass}
+
+# The pixels at every `across` columns from `x` and every `down` rows from `y`.
+Pass = {x: Nat, y: Nat, across: Nat, down: Nat, columns: Nat, rows: Nat}
+
+passes_of : Info -> List(Pass)
+passes_of({width, height, is_interlaced, *}) -> (
+  starts = if is_interlaced then [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+  ] else [(0, 0, 1, 1)]
+  starts
+    .map(|(x, y, across, down)| {
+      x,
+      y,
+      across,
+      down,
+      columns: count_steps(width, x, across),
+      rows: count_steps(height, y, down),
+    })
+    .keep_if(|{columns, rows, *}| columns > 0 & rows > 0)
+)
+
+# How many positions below `size` there are from `start` in steps.
+count_steps : (Nat, Nat, Nat) -> Nat
+count_steps(size, start, step) -> (size + step - 1 - start) / step
+expect count_steps(1, 4, 8) == 0
+expect count_steps(5, 4, 8) == 1
+expect count_steps(13, 4, 8) == 2
+
+# The bytes in a row, without the one that names its filter.
+row_size : (Pass, Info) -> Nat
+row_size(pass, info) ->
+  (pass.columns * samples_per_pixel(info.color_type) * info.depth + 7) / 8
+
+data_size : (Pass, Info) -> Nat
+data_size(pass, info) -> pass.rows * (row_size(pass, info) + 1)
+
+# Writes the pixels of a pass where they belong in an image `width` wide.
+place : (List(U8), List(U8), Pass, Nat, Nat) -> List(U8)
+place(image, pixels, {x, y, across, down, columns, rows}, width, pixel_size) ->
+  List.range(rows * columns).fold(image, |placed, i| (
+    to = (y + i / columns * down) * width + x + i % columns * across
+    List.range(pixel_size).fold(placed, |out, part|
+      out.set(to * pixel_size + part, pixels.get(i * pixel_size + part).ok_or(0))
+    )
+  ))
+expect place(
+  [1, 2, 3, 4, 5, 6],
+  [8, 9],
+  {x: 1, y: 0, across: 2, down: 1, columns: 1, rows: 2},
+  3,
+  1,
+) == [1, 8, 3, 4, 9, 6]

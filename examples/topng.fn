@@ -1,0 +1,72 @@
+# Converts a PAM file of red, green, blue and alpha, as `topam` writes, to PNG.
+#
+#     topng [stored | fastest | default | smallest] < image.pam > image.png
+
+package {uses: {png: "../src/png"}}
+
+import faun.host {Host}
+import png {encode, encode_16_bit, Image, Level}
+
+main!(host) -> host.exit!(run!(host) is (
+  Ok(_) then 0
+  Error(reason) then (
+    _ = host.stderr.write!("topng: ${reason}\n".to_utf8())
+    1
+  )
+))
+
+run! : Host => _
+run!(host) -> (
+  level = level_of(host.args!().drop(1).try_map(Str.from_utf8)?)?
+  pam = read_pam(host.stdin.read_all!()?)?
+  host.stdout.write!(encode_pam(pam, level)?)
+)
+
+encode_pam : (Pam, Level) -> Result(List(U8), _)
+encode_pam({width, height, largest: 255, data}, level) -> (
+  image = Image.from_pixels(width, height, Rgba, data)?
+  Ok(encode(image.drop_unused_channels(), level))
+)
+encode_pam({width, height, largest: 65535, data}, level) -> (
+  image = Image.from_pixels(width, height, Rgba, to_words(data, []))?
+  Ok(encode_16_bit(image.drop_unused_channels(), level))
+)
+encode_pam(_, _) -> Error(UnsupportedPam)
+
+to_words : (List(U8), List(U16)) -> List(U16)
+to_words([high, low, *rest], words) ->
+  to_words(rest, words.append(U16.of_be_bytes(high, low)))
+to_words(_, words) -> words
+
+level_of : List(Str) -> Result(Level, [UnknownLevel])
+level_of([]) -> Ok(Default)
+level_of(["stored"]) -> Ok(Stored)
+level_of(["fastest"]) -> Ok(Fastest)
+level_of(["default"]) -> Ok(Default)
+level_of(["smallest"]) -> Ok(Smallest)
+level_of(_) -> Error(UnknownLevel)
+
+Pam = {width: Nat, height: Nat, largest: Nat, data: List(U8)}
+
+read_pam : List(U8) -> Result(Pam, [UnsupportedPam])
+read_pam(input) -> (
+  end = "ENDHDR\n".to_utf8()
+  header = input.keep(200).windows(end.size()).keep_while(|window| window != end)
+  text = Str.from_utf8(input.keep(header.size())).set_error(UnsupportedPam)?
+  lines = text.split("\n")
+  fields = lines.map(.split(" "))
+  if lines.first() != Ok("P7") | !fields.contains(["DEPTH", "4"]) return
+    Error(UnsupportedPam)
+  Ok({
+    width: number(fields, "WIDTH")?,
+    height: number(fields, "HEIGHT")?,
+    largest: number(fields, "MAXVAL")?,
+    data: input.drop(header.size() + end.size()),
+  })
+)
+
+number : (List(List(Str)), Str) -> Result(Nat, [UnsupportedPam])
+number(fields, name) -> (
+  value = fields.find(|field| field.first() == Ok(name)).try_map(.last())
+  value.try_map(Nat.from_str).set_error(UnsupportedPam)
+)

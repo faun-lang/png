@@ -1,0 +1,277 @@
+# Reads the pixels of a file.
+
+import encode {encode, encode_16_bit}
+import file {Chunk, decode_chunks}
+import filter {unfilter_rows}
+import flate {decompress_prefix, DecompressError}
+import header {decode_info, info_of_chunk, samples_per_pixel, filter_distance, Info}
+import image {Image.*, Color, Opaque, channels}
+import passes {passes_of, data_size, row_size, place, Pass}
+
+export {decode, decode_16_bit, DecodeError}
+
+# Why a file was rejected.
+DecodeError = [
+  # The file does not start as a PNG file does.
+  NotPng,
+  # The file ends before its last chunk does.
+  Truncated,
+  # A chunk is damaged.
+  ChecksumMismatch,
+  # A chunk's kind is not four ASCII letters.
+  InvalidKind,
+  # The header breaks a rule of the format.
+  InvalidHeader,
+  # The image cannot be shown without a chunk of this kind, which the format does
+  # not have.
+  UnknownChunk(Str),
+  # The list of colors is missing or has an impossible size.
+  InvalidPalette,
+  # The transparent colors do not fit the image.
+  InvalidTransparency,
+  # There are no pixels in the file.
+  MissingData,
+  # The pixels do not decompress.
+  InvalidData(DecompressError),
+  # The pixels decompress to too few or too many bytes for the image's size.
+  WrongDataSize,
+  # A row has a filter that the format does not have.
+  InvalidFilter,
+]
+
+# Returns the image in a file.
+#
+# Every kind of PNG file is read. Gray stays gray, a list of colors becomes
+# `Rgb`, and transparent colors add alpha. Samples of fewer than 8 bits are
+# scaled up, so white is 255, and 16-bit samples keep their high byte.
+#
+# A small file can hold an image a thousand times its size. For a file that is
+# not trusted, check the size with `decode_info` first.
+decode : List(U8) -> Result(Image(U8), DecodeError)
+decode(file) -> (
+  (info, {color, samples}) = read_samples(file)?
+  pixels = samples is (
+    Bytes(bytes) then bytes
+    Words(words) then words.map(|word| U8.wrap(word >> 8))
+  )
+  Ok(Image({width: info.width, height: info.height, color, pixels}))
+)
+expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255])
+  .map(|image| decode(encode(image, Default)) == Ok(image))
+  == Ok(True)
+expect decode("plain text".to_utf8()) == Error(NotPng)
+
+# Returns the image in a file with samples of 16 bits, which loses nothing.
+# Smaller samples are scaled up, so white is 65535.
+decode_16_bit : List(U8) -> Result(Image(U16), DecodeError)
+decode_16_bit(file) -> (
+  (info, {color, samples}) = read_samples(file)?
+  pixels = samples is (
+    Bytes(bytes) then bytes.map(|byte| U16.of_be_bytes(byte, byte))
+    Words(words) then words
+  )
+  Ok(Image({width: info.width, height: info.height, color, pixels}))
+)
+expect Image.from_pixels(2, 1, Gray, [0, 1000])
+  .map(|image| decode_16_bit(encode_16_bit(image, Default)) == Ok(image))
+  == Ok(True)
+
+# Samples as large as the file's or, if its samples are smaller than a byte,
+# scaled up to one.
+Samples = [Bytes(List(U8)), Words(List(U16))]
+
+Pixels = {color: Color, samples: Samples}
+
+read_samples : List(U8) -> Result((Info, Pixels), DecodeError)
+read_samples(file) -> (
+  chunks = decode_chunks(file)?
+  info = info_of_chunk(chunks.first().set_error(InvalidHeader)?)?
+  if chunks.find(is_unknown) is Ok(chunk) return Error(UnknownChunk(chunk.kind()))
+  stored = read_passes(chunks, info)?
+  transparency = find_data(chunks, "tRNS")
+  pixels = info.color_type is (
+    Indexed then look_up(stored, find_data(chunks, "PLTE"), transparency)
+    Gray then add_transparency(stored, Gray, info.depth, transparency)
+    Rgb then add_transparency(stored, Rgb, info.depth, transparency)
+    GrayAlpha then Ok({color: GrayAlpha, samples: scale(stored, info.depth)})
+    Rgba then Ok({color: Rgba, samples: scale(stored, info.depth)})
+  )
+  pixels.map(|found| (info, found))
+)
+
+# Whether the image cannot be shown without knowing the chunk.
+is_unknown : Chunk -> Bool
+is_unknown(chunk) -> (
+  kind = chunk.kind()
+  is_required = kind.to_utf8().first().map(.is_ascii_upper()) == Ok(True)
+  is_required & !["IHDR", "PLTE", "IDAT", "IEND"].contains(kind)
+)
+
+find_data : (List(Chunk), Str) -> Result(List(U8), [Missing])
+find_data(chunks, kind) -> chunks.find(|chunk| chunk.kind() == kind).map(.data())
+
+# The samples of the image as they are stored, but with a whole byte for each
+# that is smaller.
+read_passes : (List(Chunk), Info) -> Result(List(U8), DecodeError)
+read_passes(chunks, info) -> (
+  parts = chunks.keep_if(|chunk| chunk.kind() == "IDAT")
+  if parts.is_empty() return Error(MissingData)
+  passes = passes_of(info)
+  data = decompress(
+    parts.flat_map(.data()), passes.map(|pass| data_size(pass, info)).sum()
+  )?
+  if passes is [pass] & !info.is_interlaced return read_pass(data, pass, info)
+  pixel_size = samples_per_pixel(info.color_type) * sample_size(info)
+  empty = List.repeat(0, info.width * info.height * pixel_size)
+  (image, _) = passes.try_fold((empty, data), |(placed, left), pass| (
+    (rows, rest) = left.split_at(data_size(pass, info))
+    pixels = read_pass(rows, pass, info)?
+    Ok((place(placed, pixels, pass, info.width, pixel_size), rest))
+  ))?
+  Ok(image)
+)
+
+# Bytes after the compressed data are ignored, as other programs do.
+decompress : (List(U8), Nat) -> Result(List(U8), DecodeError)
+decompress(input, size) -> decompress_prefix(input, Zlib, size) is (
+  Ok((data, _)) if data.size() == size then Ok(data) else Error(WrongDataSize)
+  Error(TooBig) then Error(WrongDataSize)
+  Error(reason) then Error(InvalidData(reason))
+)
+
+# The bytes of a sample once unpacked.
+sample_size : Info -> Nat
+sample_size(info) -> if info.depth == 16 then 2 else 1
+
+read_pass : (List(U8), Pass, Info) -> Result(List(U8), [InvalidFilter])
+read_pass(data, pass, info) -> (
+  size = row_size(pass, info)
+  samples = samples_per_pixel(info.color_type)
+  rows = unfilter_rows(data, size, filter_distance(info.color_type, info.depth))?
+  if info.depth >= 8 then Ok(rows)
+  else Ok(rows.blocks(size).complete.flat_map(|row|
+    row.flat_map(|byte| unpack(byte, info.depth)).keep(pass.columns * samples)
+  ))
+)
+
+# The samples in a byte, the first in its highest bits.
+unpack : (U8, Nat) -> List(U8)
+unpack(byte, 1) -> [
+  byte >> 7,
+  (byte >> 6) & 1,
+  (byte >> 5) & 1,
+  (byte >> 4) & 1,
+  (byte >> 3) & 1,
+  (byte >> 2) & 1,
+  (byte >> 1) & 1,
+  byte & 1,
+]
+unpack(byte, 2) -> [byte >> 6, (byte >> 4) & 3, (byte >> 2) & 3, byte & 3]
+unpack(byte, _) -> [byte >> 4, byte & 15]
+
+# The largest sample becomes the largest byte.
+scale : (List(U8), Nat) -> Samples
+scale(stored, 16) -> Words(to_words(stored, []))
+scale(stored, 8) -> Bytes(stored)
+scale(stored, depth) -> Bytes(stored.map(|sample| sample * factor(depth)))
+
+factor : Nat -> U8
+factor(1) -> 255
+factor(2) -> 85
+factor(4) -> 17
+factor(_) -> 1
+
+to_words : (List(U8), List(U16)) -> List(U16)
+to_words([high, low, *rest], words) ->
+  to_words(rest, words.append(U16.of_be_bytes(high, low)))
+to_words(_, words) -> words
+
+# Adds alpha if one color is transparent.
+add_transparency : (List(U8), Color, Nat, Result(List(U8), [Missing])) ->
+  Result(Pixels, [InvalidTransparency])
+add_transparency(stored, color, depth, Error(Missing)) ->
+  Ok({color, samples: scale(stored, depth)})
+add_transparency(stored, color, depth, Ok(data)) -> (
+  key = to_words(data, [])
+  if data.size() != 2 * channels(color) return Error(InvalidTransparency)
+  samples = scale(stored, depth) is (
+    Bytes(bytes) then
+      Bytes(add_alpha(bytes, key.map(|word| U8.wrap(word) * factor(depth)), []))
+    Words(words) then Words(add_alpha(words, key, []))
+  )
+  Ok({color: if color == Gray then GrayAlpha else Rgba, samples})
+)
+
+add_alpha : (List(a), List(a), List(a)) -> List(a) where Opaque(a) & Equatable(a)
+add_alpha([x, *rest], key is [gray], out) -> (
+  alpha = if x == gray then a.zero else a.zero.not()
+  add_alpha(rest, key, out.concat([x, alpha]))
+)
+add_alpha([x, y, z, *rest], key is [red, green, blue], out) -> (
+  alpha = if x == red & y == green & z == blue then a.zero else a.zero.not()
+  add_alpha(rest, key, out.concat([x, y, z, alpha]))
+)
+add_alpha(_, _, out) -> out
+
+# Replaces positions in the list of colors with the colors. A position past the
+# end of the list is black, as in other programs.
+look_up : (List(U8), Result(List(U8), [Missing]), Result(List(U8), [Missing])) ->
+  Result(Pixels, [InvalidPalette, InvalidTransparency])
+look_up(stored, palette, transparency) -> (
+  {complete: colors, remainder} = palette.ok_or([]).blocks(3)
+  if colors.is_empty() | colors.size() > 256 | !remainder.is_empty() return
+    Error(InvalidPalette)
+  if transparency is Ok(alphas) then (
+    if alphas.size() > colors.size() return Error(InvalidTransparency)
+    table = colors.with_index().flat_map(|(i, color)|
+      color.append(alphas.get(i).ok_or(255))
+    )
+    samples = stored.flat_map(|position| (
+      at = position.to_nat() * 4
+      [
+        table.get(at).ok_or(0),
+        table.get(at + 1).ok_or(0),
+        table.get(at + 2).ok_or(0),
+        table.get(at + 3).ok_or(255),
+      ]
+    ))
+    Ok({color: Rgba, samples: Bytes(samples)})
+  )
+  else (
+    table = colors.flatten()
+    samples = stored.flat_map(|position| (
+      at = position.to_nat() * 3
+      [table.get(at).ok_or(0), table.get(at + 1).ok_or(0), table.get(at + 2).ok_or(0)]
+    ))
+    Ok({color: Rgb, samples: Bytes(samples)})
+  )
+)
+
+# Every way of storing an image, at sizes that end within a byte.
+expect (
+  numbers = List.range(11 * 7 * 4)
+  [
+    (Gray, 8, numbers.map(|n| U8.wrap(n * n))),
+    (Gray, 4, numbers.map(|n| U8.wrap(n % 16 * 17))),
+    (Gray, 2, numbers.map(|n| U8.wrap(n % 4 * 85))),
+    (Gray, 1, numbers.map(|n| U8.wrap(n * n % 3 % 2 * 255))),
+    (GrayAlpha, 8, numbers.map(|n| U8.wrap(n * n))),
+    (Rgb, 8, numbers.map(|n| U8.wrap(n * 5 + n / 9))),
+    (Rgb, 1, numbers.map(|n| if n / 3 % 5 == 0 then 9 else 200)),
+    (Rgb, 2, numbers.map(|n| U8.wrap(n / 3 % 4))),
+    (Rgba, 8, numbers.map(|n| U8.wrap(n * 5 + n / 9))),
+    (Rgba, 2, numbers.map(|n| if n % 4 == 3 then 255 else U8.wrap(n / 4 % 3))),
+    (Rgba, 4, numbers.map(|n| U8.wrap(n / 4 % 5 * 60))),
+  ].all(|(color, depth, samples)| (
+    pixels = samples.keep(11 * 7 * channels(color))
+    image = Image({width: 11, height: 7, color, pixels})
+    wide = Image({
+      width: 11, height: 7, color, pixels: pixels.map(|x| U16.wrap(x.to_nat() * 211))
+    })
+    [Stored, Fastest, Default].all(|level|
+      decode(encode(image, level)) == Ok(image)
+        & decode_16_bit(encode_16_bit(wide, level)) == Ok(wide)
+        & decode_info(encode(image, level)).map(.depth) == Ok(depth)
+    )
+  ))
+)

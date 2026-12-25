@@ -1,0 +1,6 @@
+# The parts that a PNG file is made of. The PNG specification lists them:
+# https://www.w3.org/TR/png-3/#11Chunks
+
+import file {decode_chunks, encode_chunks, Chunk, ChunkError}
+
+export {decode_chunks, encode_chunks, Chunk, ChunkError}

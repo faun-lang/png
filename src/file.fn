@@ -1,0 +1,132 @@
+# A file as a list of chunks.
+
+import hashes {crc32, Crc32}
+
+export {decode_chunks, encode_chunks, Chunk.*, ChunkError, first_chunk}
+
+# Why a file is not a list of chunks.
+ChunkError = [
+  # The file does not start as a PNG file does.
+  NotPng,
+  # The file ends before its last chunk, `IEND`, does.
+  Truncated,
+  # A chunk is damaged.
+  ChecksumMismatch,
+  # A chunk's kind is not four ASCII letters.
+  InvalidKind,
+]
+
+signature : List(U8)
+signature = [0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a]
+
+# A part of a file: its kind, four ASCII letters such as `tEXt`, and its data.
+#
+# The kind starts with a capital if a program that does not know it cannot show
+# the image.
+Chunk : {kind: Str, data: List(U8)}.(
+  # Returns the chunk, or `Error(InvalidKind)` if the kind is not four ASCII letters.
+  # The data can be at most 2147483647 bytes.
+  new : (Str, List(U8)) -> Result(Chunk, [InvalidKind, TooBig])
+  new(kind, data) -> (
+    letters = kind.to_utf8()
+    if letters.size() != 4 | !letters.all(.is_ascii_letter()) return Error(InvalidKind)
+    if data.size() > longest return Error(TooBig)
+    Ok(Chunk({kind, data}))
+  )
+  expect Chunk.new("tEXt", "Title\0Sunset".to_utf8()).map(.kind()) == Ok("tEXt")
+  expect Chunk.new("text", []).is_ok()
+  expect Chunk.new("title", []) == Error(InvalidKind)
+
+  # Returns the kind, such as `tEXt`.
+  kind : Chunk -> Str
+  kind(Chunk({kind, *})) -> kind
+
+  # Returns the data, without the kind or the checksum.
+  data : Chunk -> List(U8)
+  data(Chunk({data, *})) -> data
+
+  # Returns whether the chunks have the same kind and data.
+  equals : (Chunk, Chunk) -> Bool
+
+  # Returns the kind and data as Faun source writes them.
+  inspect : Chunk -> Str
+)
+
+longest : Nat
+longest = 0x7fffffff
+
+# Returns the chunks of a file in order, from `IHDR` to `IEND`. Bytes after
+# `IEND` are ignored.
+#
+# Checks each chunk's checksum, but not that the chunks make an image.
+decode_chunks : List(U8) -> Result(List(Chunk), ChunkError)
+decode_chunks(file) -> read_until_end(after_signature(file)?, [])
+expect Chunk.new("IEND", []).try_map(|end| decode_chunks(encode_chunks([end])))
+  .map(.map(.kind()))
+  == Ok(["IEND"])
+expect decode_chunks("plain text".to_utf8()) == Error(NotPng)
+
+read_until_end : (List(U8), List(Chunk)) -> Result(List(Chunk), ChunkError)
+read_until_end(input, chunks) -> (
+  (chunk, rest) = read_chunk(input)?
+  read = chunks.append(chunk)
+  if chunk.kind() == "IEND" then Ok(read) else read_until_end(rest, read)
+)
+
+# The first chunk alone, so a file need not be complete to read its header.
+first_chunk : List(U8) -> Result(Chunk, ChunkError)
+first_chunk(file) -> read_chunk(after_signature(file)?).map(|(chunk, _)| chunk)
+
+after_signature : List(U8) -> Result(List(U8), ChunkError)
+after_signature(file) -> (
+  start = file.keep(8)
+  if start != signature.keep(start.size()) return Error(NotPng)
+  if start.size() < 8 then Error(Truncated) else Ok(file.drop(8))
+)
+
+read_chunk : List(U8) -> Result((Chunk, List(U8)), ChunkError)
+read_chunk(input) -> (
+  input is [a, b, c, d, *after_size] else return Error(Truncated)
+  size = U32.of_be_bytes(a, b, c, d).to_nat()
+  (body, after_body) = after_size.split_at(size + 4)
+  after_body is [e, f, g, h, *rest] else return Error(Truncated)
+  if crc32(body) != U32.of_be_bytes(e, f, g, h) return Error(ChecksumMismatch)
+  letters = body.keep(4)
+  if !letters.all(.is_ascii_letter()) return Error(InvalidKind)
+  kind = Str.from_ascii(letters).set_error(InvalidKind)?
+  Ok((Chunk({kind, data: body.drop(4)}), rest))
+)
+
+# Returns a file of the chunks, in order.
+#
+# To add to a file, put the new chunks after its first, `IHDR`. Every kind is
+# allowed there.
+encode_chunks : List(Chunk) -> List(U8)
+encode_chunks(chunks) -> chunks.fold(signature, |out, Chunk({kind, data})| (
+  letters = kind.to_utf8()
+  checksum = Crc32.empty.update(letters).update(data).value()
+  out
+    .concat(be_bytes(U32.wrap(data.size())))
+    .concat(letters)
+    .concat(data)
+    .concat(be_bytes(checksum))
+))
+expect Chunk.new("IEND", []).map(|end| encode_chunks([end]).drop(8))
+  == Ok([0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82])
+
+be_bytes : U32 -> List(U8)
+be_bytes(word) -> (
+  (a, b, c, d) = word.to_be_bytes()
+  [a, b, c, d]
+)
+
+expect (
+  file = Chunk.new("IEND", [])
+    .try_map(|end| Chunk.new("tEXt", [1, 2, 3]).map(|text| encode_chunks([text, end])))
+    .ok_or([])
+  List.range(file.size()).all(|size| decode_chunks(file.keep(size)) == Error(Truncated))
+    & List.range(file.size()).drop(8).all(|at|
+      decode_chunks(file.update(at, |byte| byte ^ 1)).is_error()
+    )
+    & decode_chunks(file.concat([1, 2])).is_ok()
+)

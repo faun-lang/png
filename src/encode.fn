@@ -1,0 +1,176 @@
+# Writes images as files.
+
+import file {Chunk.*, encode_chunks}
+import filter {filter_rows}
+import flate {compress, Level}
+import header {header_data, decode_info, filter_distance, ColorType}
+import image {Image.*, Color, channels}
+
+export {encode, encode_16_bit, Level}
+
+# Returns a file of the image, which `decode` returns unchanged.
+#
+# Images that need fewer bits get smaller files: those of at most 256 colors,
+# and gray ones of few shades. `Default` is the usual choice of level, and
+# `Fastest` suits a file that is read once.
+encode : (Image(U8), Level) -> List(U8)
+encode(image, level) -> (
+  Image({width, height, color, pixels}) = image
+  size = {width, height}
+  color is (
+    Gray then (
+      depth = gray_depth(pixels)
+      samples = if depth == 8 then pixels else pixels.map(|x| x >> (8 - depth))
+      write_file(size, Gray, depth, samples, [], level)
+    )
+    GrayAlpha then write_file(size, GrayAlpha, 8, pixels, [], level)
+    Rgb then encode_colors(size, Rgb, pixels, to_colors(pixels, Rgb, []), level)
+    Rgba then encode_colors(size, Rgba, pixels, to_colors(pixels, Rgba, []), level)
+  )
+)
+expect Image.from_pixels(20, 1, Gray, List.repeat(255, 20))
+  .try_map(|image| decode_info(encode(image, Default)))
+  .map(.depth)
+  == Ok(1)
+
+# Returns a file of the image, which `decode_16_bit` returns unchanged.
+#
+# If 8 bits are enough for every sample, the file is the one that `encode`
+# returns for them.
+encode_16_bit : (Image(U16), Level) -> List(U8)
+encode_16_bit(Image({width, height, color, pixels}), level) -> (
+  pairs = pixels.map(.to_be_bytes())
+  if pairs.all(|(high, low)| high == low) return
+    encode(Image({width, height, color, pixels: pairs.map(|(high, _)| high)}), level)
+  samples = pairs.flat_map(|(high, low)| [high, low])
+  write_file({width, height}, color_type_of(color), 16, samples, [], level)
+)
+expect Image.from_pixels(2, 1, Gray, [0, 1000])
+  .try_map(|image| decode_info(encode_16_bit(image, Default)))
+  .map(.depth)
+  == Ok(16)
+
+Size = {width: Nat, height: Nat}
+
+color_type_of : Color -> ColorType
+color_type_of(Gray) -> Gray
+color_type_of(GrayAlpha) -> GrayAlpha
+color_type_of(Rgb) -> Rgb
+color_type_of(Rgba) -> Rgba
+
+# The fewest bits that every sample can be scaled up from.
+gray_depth : List(U8) -> Nat
+gray_depth(pixels) -> (
+  if pixels.all(|x| x == 0 | x == 255) return 1
+  if pixels.all(|x| x % 85 == 0) return 2
+  if pixels.all(|x| x % 17 == 0) then 4 else 8
+)
+
+# A color's red, green, blue and alpha, from the highest byte to the lowest.
+to_colors : (List(U8), Color, List(U32)) -> List(U32)
+to_colors([red, green, blue, alpha, *rest], Rgba, out) ->
+  to_colors(rest, Rgba, out.append(U32.of_be_bytes(red, green, blue, alpha)))
+to_colors([red, green, blue, *rest], Rgb, out) ->
+  to_colors(rest, Rgb, out.append(U32.of_be_bytes(red, green, blue, 255)))
+to_colors(_, _, out) -> out
+
+encode_colors : (Size, Color, List(U8), List(U32), Level) -> List(U8)
+encode_colors(size, color, pixels, colors, level) -> (
+  palette = list_colors(colors).ok_or([])
+  depth = palette_depth(palette.size())
+  # A palette takes room too, which a small image may not save.
+  palette_size = 12 + palette.size() * channels(color)
+  is_smaller = palette_size + colors.size() * depth / 8 < pixels.size()
+  if palette.is_empty() | !is_smaller return
+    write_file(size, color_type_of(color), 8, pixels, [], level)
+  positions = look_up_positions(colors, palette)
+  write_file(size, Indexed, depth, positions, palette_chunks(palette, color), level)
+)
+
+palette_depth : Nat -> Nat
+palette_depth(_..2) -> 1
+palette_depth(_..4) -> 2
+palette_depth(_..16) -> 4
+palette_depth(_) -> 8
+
+# The colors of an image, those with alpha first, if there are at most 256.
+list_colors : List(U32) -> Result(List(U32), [TooMany])
+list_colors(colors) -> (
+  (found, _) = colors.try_fold((Set.empty, Error(Missing)), |(found, last), color| (
+    if last == Ok(color) return Ok((found, last))
+    next = found.insert(color)
+    if next.size() > 256 then Error(TooMany) else Ok((next, Ok(color)))
+  ))?
+  (opaque, clear) = found.to_list().partition(is_opaque)
+  Ok(clear.concat(opaque))
+)
+
+is_opaque : U32 -> Bool
+is_opaque(color) -> (color & 255) == 255
+
+look_up_positions : (List(U32), List(U32)) -> List(U8)
+look_up_positions(colors, palette) -> (
+  positions = Map.of_list(palette.with_index().map(|(i, color)| (color, U8.wrap(i))))
+  (_, found) = colors.map_with_state((0, 0), |(last, position), color|
+    if color == last then ((last, position), position)
+    else (
+      next = positions.get(color).ok_or(0)
+      ((color, next), next)
+    )
+  )
+  found
+)
+
+# An image with alpha gets a `tRNS` even if every color is opaque, so that it is
+# read with alpha.
+palette_chunks : (List(U32), Color) -> List(Chunk)
+palette_chunks(palette, color) -> (
+  bytes = palette.map(.to_be_bytes())
+  colors = Chunk({
+    kind: "PLTE", data: bytes.flat_map(|(red, green, blue, _)| [red, green, blue])
+  })
+  if color != Rgba return [colors]
+  # Colors past the end of a `tRNS` are opaque.
+  count = palette.count(|entry| !is_opaque(entry)).max(1)
+  [colors, Chunk({kind: "tRNS", data: bytes.keep(count).map(|(_, _, _, alpha)| alpha)})]
+)
+
+# Writes samples that each have a byte, or two if they are 16 bits.
+write_file : (Size, ColorType, Nat, List(U8), List(Chunk), Level) -> List(U8)
+write_file({width, height}, color_type, depth, samples, extra, level) -> (
+  header = {width, height, color_type, depth, is_interlaced: False}
+  # Filters help where near pixels have near samples, which positions in a
+  # palette do not, and which cannot be seen across several samples in a byte.
+  choice =
+    if level == Stored | color_type == Indexed | depth < 8 then Unfiltered
+    else Adaptive
+  packed = if depth < 8 then pack_rows(samples, width, depth) else samples
+  row_size = packed.size() / height
+  rows = filter_rows(packed, row_size, filter_distance(color_type, depth), choice)
+  {complete, remainder} = compress(rows, Zlib, level).blocks(data_chunk_size)
+  parts = complete.append(remainder).drop_if(.is_empty())
+  encode_chunks(
+    [Chunk({kind: "IHDR", data: header_data(header)})]
+      .concat(extra)
+      .concat(parts.map(|data| Chunk({kind: "IDAT", data})))
+      .append(Chunk({kind: "IEND", data: []}))
+  )
+)
+
+# A program that shows an image while it arrives must first have a whole chunk,
+# to check it.
+data_chunk_size : Nat
+data_chunk_size = 65536
+
+pack_rows : (List(U8), Nat, Nat) -> List(U8)
+pack_rows(samples, width, depth) -> (
+  per_byte = 8 / depth
+  padding = List.repeat(0, (per_byte - width % per_byte) % per_byte)
+  samples.blocks(width).complete.flat_map(|row|
+    row.concat(padding).blocks(per_byte).complete.map(|block|
+      block.fold(0, |byte, sample| (byte << depth) | sample)
+    )
+  )
+)
+expect pack_rows([1, 0, 1, 1, 0, 0], 3, 1) == [0b10100000, 0b10000000]
+expect pack_rows([1, 2, 3], 3, 4) == [0x12, 0x30]

@@ -1,0 +1,39 @@
+# Converts a PNG file to PAM, a format of plain samples that most image tools
+# read, in red, green, blue and alpha.
+#
+#     topam [--16-bit] < image.png > image.pam
+
+package {uses: {png: "../src/png"}}
+
+import faun.host {Host}
+import png {decode, decode_16_bit, Image}
+
+main!(host) -> host.exit!(run!(host) is (
+  Ok(_) then 0
+  Error(reason) then (
+    _ = host.stderr.write!("topam: ${reason}\n".to_utf8())
+    1
+  )
+))
+
+run! : Host => _
+run!(host) -> (
+  file = host.stdin.read_all!()?
+  options = host.args!().drop(1).try_map(Str.from_utf8)?
+  options is (
+    [] then host.stdout.write!(pam(decode(file)?, 255, |byte| [byte]))
+    ["--16-bit"] then host.stdout.write!(pam(decode_16_bit(file)?, 65535, |word| (
+      (high, low) = word.to_be_bytes()
+      [high, low]
+    )))
+    _ then Error(UnknownOption)
+  )
+)
+
+pam(image, largest, to_bytes) -> (
+  rgba = image.to_rgba()
+  "P7\nWIDTH ${rgba.width()}\nHEIGHT ${rgba.height()}\nDEPTH 4\nMAXVAL ${largest}\n"
+    .concat("TUPLTYPE RGB_ALPHA\nENDHDR\n")
+    .to_utf8()
+    .concat(rgba.pixels().flat_map(to_bytes))
+)

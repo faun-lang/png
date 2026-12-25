@@ -1,0 +1,62 @@
+# Lists the text in a PNG file, or adds some.
+#
+#     text < image.png
+#     text KEYWORD TEXT < image.png > titled.png
+#
+# Keywords such as `Title`, `Author` and `Description` are in the specification:
+# https://www.w3.org/TR/png-3/#11keywords
+
+package {uses: {png: "../src/png"}}
+
+import faun.host {Host}
+import png.chunk {decode_chunks, encode_chunks, Chunk}
+
+main!(host) -> host.exit!(run!(host) is (
+  Ok(_) then 0
+  Error(reason) then (
+    _ = host.stderr.write!("text: ${reason}\n".to_utf8())
+    1
+  )
+))
+
+run! : Host => _
+run!(host) -> (
+  chunks = decode_chunks(host.stdin.read_all!()?)?
+  host.args!().drop(1) is (
+    [] then host.stdout.write!(chunks.flat_map(line_of_text))
+    [keyword, text] then (
+      # A keyword, a zero, no compression, no language and no translation.
+      added = Chunk.new("iTXt", keyword.concat([0, 0, 0, 0, 0]).concat(text))?
+      with_text = chunks.keep(1).append(added).concat(chunks.drop(1))
+      host.stdout.write!(encode_chunks(with_text))
+    )
+    _ then Error(TooManyArguments)
+  )
+)
+
+# Leaves out compressed text. Prints `tEXt` as it is, in Latin-1.
+line_of_text : Chunk -> List(U8)
+line_of_text(chunk) -> (
+  (keyword, after) = split_at_zero(chunk.data())
+  chunk.kind() is (
+    "tEXt" then keyword.concat(": ".to_utf8()).concat(after).append('\n')
+    "iTXt" if after.first() == Ok(0) then (
+      (_, after_language) = split_at_zero(after.drop(2))
+      (_, text) = split_at_zero(after_language)
+      keyword.concat(": ".to_utf8()).concat(text).append('\n')
+    )
+      else []
+    _ then []
+  )
+)
+
+split_at_zero : List(U8) -> (List(U8), List(U8))
+split_at_zero(bytes) -> (
+  before = bytes.keep_while(|byte| byte != 0)
+  (before, bytes.drop(before.size() + 1))
+)
+
+expect Chunk.new("tEXt", "Title\0Sunset".to_utf8()).map(line_of_text)
+  == Ok("Title: Sunset\n".to_utf8())
+expect Chunk.new("iTXt", "Title\0\0\0en\0Titel\0Sunset".to_utf8()).map(line_of_text)
+  == Ok("Title: Sunset\n".to_utf8())

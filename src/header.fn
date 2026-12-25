@@ -1,0 +1,115 @@
+# The first chunk of a file, `IHDR`.
+
+import file {Chunk, encode_chunks, first_chunk}
+import image {widest}
+
+export {
+  decode_info,
+  info_of_chunk,
+  header_data,
+  Info,
+  InfoError,
+  ColorType,
+  samples_per_pixel,
+  filter_distance,
+}
+
+# How a file stores its pixels. An `Indexed` pixel is a position in a list of at
+# most 256 colors.
+ColorType = [Gray, GrayAlpha, Rgb, Rgba, Indexed]
+
+# What the start of a file says about its image. The depth is the number of bits
+# in a sample: 1, 2, 4, 8 or 16.
+Info = {width: Nat, height: Nat, color_type: ColorType, depth: Nat, is_interlaced: Bool}
+
+# Why the start of a file was rejected.
+InfoError = [
+  # The file does not start as a PNG file does.
+  NotPng,
+  # The file ends too early.
+  Truncated,
+  # The header is damaged.
+  ChecksumMismatch,
+  # The header breaks a rule of the format.
+  InvalidHeader,
+]
+
+# Returns the size of the image in a file and how it is stored, without decoding
+# it. The first 33 bytes of the file are enough.
+decode_info : List(U8) -> Result(Info, InfoError)
+decode_info(file) -> first_chunk(file) is (
+  Ok(chunk) then info_of_chunk(chunk)
+  Error(InvalidKind) then Error(InvalidHeader)
+  Error(NotPng) then Error(NotPng)
+  Error(Truncated) then Error(Truncated)
+  Error(ChecksumMismatch) then Error(ChecksumMismatch)
+)
+expect Chunk.new("IHDR", [0, 0, 1, 0, 0, 0, 0, 9, 8, 2, 0, 0, 0])
+  .try_map(|header| decode_info(encode_chunks([header])))
+  == Ok({width: 256, height: 9, color_type: Rgb, depth: 8, is_interlaced: False})
+expect decode_info("plain text".to_utf8()) == Error(NotPng)
+
+info_of_chunk : Chunk -> Result(Info, [InvalidHeader])
+info_of_chunk(chunk) -> (
+  chunk.data() is [a, b, c, d, e, f, g, h, depth_byte, code, 0, 0, interlace] else
+    return Error(InvalidHeader)
+  width = U32.of_be_bytes(a, b, c, d).to_nat()
+  height = U32.of_be_bytes(e, f, g, h).to_nat()
+  depth = depth_byte.to_nat()
+  color_type = color_type_of_code(code)?
+  is_valid = chunk.kind() == "IHDR"
+    & width > 0 & width <= widest
+    & height > 0 & height <= widest
+    & is_allowed_depth(color_type, depth)
+    & interlace <= 1
+  if !is_valid return Error(InvalidHeader)
+  Ok({width, height, color_type, depth, is_interlaced: interlace == 1})
+)
+
+header_data : Info -> List(U8)
+header_data({width, height, color_type, depth, is_interlaced}) -> (
+  (a, b, c, d) = U32.wrap(width).to_be_bytes()
+  (e, f, g, h) = U32.wrap(height).to_be_bytes()
+  interlace = if is_interlaced then 1 else 0
+  [a, b, c, d, e, f, g, h, U8.wrap(depth), color_code(color_type), 0, 0, interlace]
+)
+
+color_type_of_code : U8 -> Result(ColorType, [InvalidHeader])
+color_type_of_code(code) ->
+  [Gray, Rgb, Indexed, GrayAlpha, Rgba]
+    .find(|color_type| color_code(color_type) == code)
+    .set_error(InvalidHeader)
+
+color_code : ColorType -> U8
+color_code(Gray) -> 0
+color_code(Rgb) -> 2
+color_code(Indexed) -> 3
+color_code(GrayAlpha) -> 4
+color_code(Rgba) -> 6
+
+is_allowed_depth : (ColorType, Nat) -> Bool
+is_allowed_depth(Gray, depth) -> depth is (1 | 2 | 4 | 8 | 16)
+is_allowed_depth(Indexed, depth) -> depth is (1 | 2 | 4 | 8)
+is_allowed_depth(_, depth) -> depth is (8 | 16)
+
+samples_per_pixel : ColorType -> Nat
+samples_per_pixel(Gray | Indexed) -> 1
+samples_per_pixel(GrayAlpha) -> 2
+samples_per_pixel(Rgb) -> 3
+samples_per_pixel(Rgba) -> 4
+
+# The bytes from one pixel to the next in a row, for filters: at least one.
+filter_distance : (ColorType, Nat) -> Nat
+filter_distance(color_type, depth) -> (samples_per_pixel(color_type) * depth + 7) / 8
+
+expect (
+  info = {width: 258, height: 3, color_type: Rgb, depth: 8, is_interlaced: False}
+  Chunk.new("IHDR", header_data(info)).try_map(info_of_chunk) == Ok(info)
+)
+expect [
+  {width: 0, height: 1, color_type: Rgb, depth: 8, is_interlaced: False},
+  {width: 1, height: 1, color_type: Rgb, depth: 4, is_interlaced: False},
+  {width: 1, height: 1, color_type: Indexed, depth: 16, is_interlaced: False},
+].all(|info|
+  Chunk.new("IHDR", header_data(info)).try_map(info_of_chunk) == Error(InvalidHeader)
+)
