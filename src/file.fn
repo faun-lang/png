@@ -93,7 +93,7 @@ read_chunk(input) -> (
   after_body is [e, f, g, h, *rest] else return Error(Truncated)
   if crc32(body) != U32.of_be_bytes(e, f, g, h) return Error(ChecksumMismatch)
   letters = body.keep(4)
-  if !letters.all(.is_ascii_letter()) return Error(InvalidKind)
+  letters.all(.is_ascii_letter()) else return Error(InvalidKind)
   kind = Str.from_ascii(letters).set_error(InvalidKind)?
   Ok((Chunk({kind, data: body.drop(4)}), rest))
 )

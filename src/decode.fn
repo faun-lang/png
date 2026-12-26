@@ -104,7 +104,7 @@ is_unknown : Chunk -> Bool
 is_unknown(chunk) -> (
   kind = chunk.kind()
   is_required = kind.to_utf8().first().map(.is_ascii_upper()) == Ok(True)
-  is_required & !["IHDR", "PLTE", "IDAT", "IEND"].contains(kind)
+  is_required & !(kind is ("IHDR" | "PLTE" | "IDAT" | "IEND"))
 )
 
 find_data : (List(Chunk), Str) -> Result(List(U8), [Missing])

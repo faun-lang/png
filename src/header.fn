@@ -62,7 +62,7 @@ info_of_chunk(chunk) -> (
     & height > 0 & height <= widest
     & is_allowed_depth(color_type, depth)
     & interlace <= 1
-  if !is_valid return Error(InvalidHeader)
+  is_valid else return Error(InvalidHeader)
   Ok({width, height, color_type, depth, is_interlaced: interlace == 1})
 )
 

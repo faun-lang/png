@@ -113,7 +113,7 @@ filter_row(row, above, pixel_size) -> (
     List.map2(row, paeths, U8.sub),
   ]
     .with_index()
-    .min_on(|(_, bytes)| bytes.fold(0, |sum, byte| sum + from_zero(byte)))
+    .min_on(|(_, bytes)| bytes.map(from_zero).sum())
     .map(|(filter, bytes)| bytes.prepend(U8.wrap(filter)))
     .ok_or([])
 )
